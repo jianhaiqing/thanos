@@ -8,6 +8,12 @@ NOTE: As semantic versioning states all 0.y.z releases can contain breaking chan
 
 We use *breaking :warning:* to mark changes that are not backward compatible (relates only to v0.y.z releases.)
 
+## Unreleased
+
+### Fixed
+
+- Store: Copy index-header label values before returning them, so metadata queries can safely retain and merge results after a lazy reader is unloaded or closed.
+
 ## [v0.42.4](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 30
 
 Had to do another version release due to broken base image SHAs. No changes.
