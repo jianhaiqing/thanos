@@ -12,6 +12,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- Store: Bound metadata request and block-read concurrency to prevent thread exhaustion when LabelNames or LabelValues touches many index headers; stop queued reads when requests are canceled.
+
 - Store: Copy index-header label values before returning them, so metadata queries can safely retain and merge results after a lazy reader is unloaded or closed.
 
 ## [v0.42.4](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 30

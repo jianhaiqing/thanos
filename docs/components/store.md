@@ -165,6 +165,13 @@ Flags:
                                  no limit.
       --store.grpc.series-max-concurrency=20
                                  Maximum number of concurrent Series calls.
+      --store.grpc.metadata-max-concurrency=20
+                                 Maximum combined number of concurrent LabelNames
+                                 and LabelValues calls. Must be greater than zero.
+      --store.metadata-block-max-concurrency=32
+                                 Maximum combined number of concurrent block reads
+                                 across all LabelNames and LabelValues calls.
+                                 Must be greater than zero.
       --objstore.config-file=<file-path>
                                  Path to YAML file that contains object
                                  store configuration. See format details:

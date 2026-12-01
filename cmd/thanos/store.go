@@ -82,6 +82,8 @@ type storeConfig struct {
 	storeRateLimits               store.SeriesSelectLimits
 	maxDownloadedBytes            units.Base2Bytes
 	maxConcurrency                int
+	metadataConcurrency           int
+	metadataBlockConcurrency      int
 	component                     component.StoreAPI
 	debugLogging                  bool
 	syncInterval                  time.Duration
@@ -144,6 +146,8 @@ func (sc *storeConfig) registerFlag(cmd extkingpin.FlagClause) {
 		Default("0").BytesVar(&sc.maxDownloadedBytes)
 
 	cmd.Flag("store.grpc.series-max-concurrency", "Maximum number of concurrent Series calls.").Default("20").IntVar(&sc.maxConcurrency)
+	cmd.Flag("store.grpc.metadata-max-concurrency", "Maximum combined number of concurrent LabelNames and LabelValues calls. Must be greater than zero.").Default(strconv.Itoa(store.DefaultMetadataConcurrency)).IntVar(&sc.metadataConcurrency)
+	cmd.Flag("store.metadata-block-max-concurrency", "Maximum combined number of concurrent block reads across all LabelNames and LabelValues calls. Must be greater than zero.").Default(strconv.Itoa(store.DefaultMetadataBlockConcurrency)).IntVar(&sc.metadataBlockConcurrency)
 
 	sc.component = component.Store
 
@@ -433,6 +437,7 @@ func runStore(
 		store.WithIndexCache(indexCache),
 		store.WithMatchersCache(matchersCache),
 		store.WithQueryGate(queriesGate),
+		store.WithMetadataConcurrency(conf.metadataConcurrency, conf.metadataBlockConcurrency),
 		store.WithChunkPool(chunkPool),
 		store.WithFilterConfig(conf.filterConf),
 		store.WithChunkHashCalculation(true),

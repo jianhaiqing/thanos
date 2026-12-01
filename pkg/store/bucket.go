@@ -408,6 +408,11 @@ type BucketStore struct {
 	// Query gate which limits the maximum amount of concurrent queries.
 	queryGate gate.Gate
 
+	metadataConcurrency      int
+	metadataBlockConcurrency int
+	metadataQueryGate        gate.Gate
+	metadataBlockGate        gate.Gate
+
 	// chunksLimiterFactory creates a new limiter used to limit the number of chunks fetched by each Series() call.
 	chunksLimiterFactory ChunksLimiterFactory
 	// seriesLimiterFactory creates a new limiter used to limit the number of touched series by each Series() call,
@@ -663,6 +668,8 @@ func NewBucketStore(
 		blockSets:                       map[uint64]*bucketBlockSet{},
 		blockSyncConcurrency:            blockSyncConcurrency,
 		queryGate:                       gate.NewNoop(),
+		metadataConcurrency:             DefaultMetadataConcurrency,
+		metadataBlockConcurrency:        DefaultMetadataBlockConcurrency,
 		chunksLimiterFactory:            chunksLimiterFactory,
 		seriesLimiterFactory:            seriesLimiterFactory,
 		bytesLimiterFactory:             bytesLimiterFactory,
@@ -682,6 +689,12 @@ func NewBucketStore(
 	for _, option := range options {
 		option(s)
 	}
+
+	if s.metadataConcurrency < 1 || s.metadataBlockConcurrency < 1 {
+		return nil, errors.New("metadata request and block concurrency must be greater than zero")
+	}
+	s.metadataQueryGate = gate.New(extprom.WrapRegistererWithPrefix("thanos_bucket_store_metadata_", s.reg), s.metadataConcurrency, gate.Queries)
+	s.metadataBlockGate = gate.New(extprom.WrapRegistererWithPrefix("thanos_bucket_store_metadata_blocks_", s.reg), s.metadataBlockConcurrency, gate.Queries)
 
 	// Depend on the options
 	indexReaderPoolMetrics := indexheader.NewReaderPoolMetrics(extprom.WrapRegistererWithPrefix("thanos_bucket_store_", s.reg))
@@ -1861,6 +1874,11 @@ func chunksSize(chks []storepb.AggrChunk) (size int) {
 
 // LabelNames implements the storepb.StoreServer interface.
 func (s *BucketStore) LabelNames(ctx context.Context, req *storepb.LabelNamesRequest) (*storepb.LabelNamesResponse, error) {
+	if err := startMetadataOperation(ctx, s.metadataQueryGate); err != nil {
+		return nil, err
+	}
+	defer s.metadataQueryGate.Done()
+
 	reqSeriesMatchers, err := storepb.MatchersToPromMatchers(req.Matchers...)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, errors.Wrap(err, "translate request labels matchers").Error())
@@ -1891,6 +1909,13 @@ func (s *BucketStore) LabelNames(ctx context.Context, req *storepb.LabelNamesReq
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
+	var jobs []func() error
+	var readers []*bucketIndexReader
+	defer func() {
+		for _, reader := range readers {
+			runutil.CloseWithLogOnErr(s.logger, reader, "metadata block reader")
+		}
+	}()
 
 	s.mtx.RLock()
 
@@ -1921,8 +1946,9 @@ func (s *BucketStore) LabelNames(ctx context.Context, req *storepb.LabelNamesReq
 
 		blockLogger := log.With(logger, "block", b.meta.ULID)
 		indexr := b.indexReader(blockLogger)
+		readers = append(readers, indexr)
 
-		g.Go(func() error {
+		jobs = append(jobs, func() error {
 			span, newCtx := tracing.StartSpan(gctx, "bucket_store_block_label_names", tracing.Tags{
 				"block.id":         b.meta.ULID,
 				"block.mint":       b.meta.MinTime,
@@ -1930,7 +1956,6 @@ func (s *BucketStore) LabelNames(ctx context.Context, req *storepb.LabelNamesReq
 				"block.resolution": b.meta.Thanos.Downsample.Resolution,
 			})
 			defer span.Finish()
-			defer runutil.CloseWithLogOnErr(blockLogger, indexr, "label names")
 
 			var result []string
 			if len(reqSeriesMatchersNoExtLabels) == 0 {
@@ -2036,7 +2061,7 @@ func (s *BucketStore) LabelNames(ctx context.Context, req *storepb.LabelNamesReq
 
 	s.mtx.RUnlock()
 
-	if err := g.Wait(); err != nil {
+	if err := s.runMetadataBlockJobs(gctx, g, jobs); err != nil {
 		code := codes.Internal
 		if s, ok := status.FromError(errors.Cause(err)); ok {
 			code = s.Code()
@@ -2077,6 +2102,11 @@ func (b *bucketBlock) FilterExtLabelsMatchers(matchers []*labels.Matcher) ([]*la
 
 // LabelValues implements the storepb.StoreServer interface.
 func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesRequest) (*storepb.LabelValuesResponse, error) {
+	if err := startMetadataOperation(ctx, s.metadataQueryGate); err != nil {
+		return nil, err
+	}
+	defer s.metadataQueryGate.Done()
+
 	reqSeriesMatchers, err := storepb.MatchersToPromMatchers(req.Matchers...)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, errors.Wrap(err, "translate request labels matchers").Error())
@@ -2098,6 +2128,13 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
+	var jobs []func() error
+	var readers []*bucketIndexReader
+	defer func() {
+		for _, reader := range readers {
+			runutil.CloseWithLogOnErr(s.logger, reader, "metadata block reader")
+		}
+	}()
 
 	var reqBlockMatchers []*labels.Matcher
 	if req.Hints != nil {
@@ -2155,8 +2192,9 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 
 		blockLogger := log.With(logger, "block", b.meta.ULID)
 		indexr := b.indexReader(blockLogger)
+		readers = append(readers, indexr)
 
-		g.Go(func() error {
+		jobs = append(jobs, func() error {
 			span, newCtx := tracing.StartSpan(gctx, "bucket_store_block_label_values", tracing.Tags{
 				"block.id":         b.meta.ULID,
 				"block.mint":       b.meta.MinTime,
@@ -2164,7 +2202,6 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 				"block.resolution": b.meta.Thanos.Downsample.Resolution,
 			})
 			defer span.Finish()
-			defer runutil.CloseWithLogOnErr(blockLogger, indexr, "label values")
 
 			var result []string
 			if len(reqSeriesMatchersNoExtLabels) == 0 {
@@ -2278,7 +2315,7 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 		}
 	}()
 
-	if err := g.Wait(); err != nil {
+	if err := s.runMetadataBlockJobs(gctx, g, jobs); err != nil {
 		code := codes.Internal
 		if s, ok := status.FromError(errors.Cause(err)); ok {
 			code = s.Code()
